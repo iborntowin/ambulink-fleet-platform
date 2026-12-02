@@ -1,0 +1,33 @@
+groups:
+  - name: ambulink
+    rules:
+      - alert: ApiDown
+        expr: up{job="api"} == 0
+        for: 1m
+        labels: { severity: critical }
+        annotations: { summary: "Instance API injoignable" }
+
+      - alert: ApiHighErrorRate
+        expr: sum(rate(http_requests_total{status=~"5.."}[5m])) / sum(rate(http_requests_total[5m])) > 0.02
+        for: 5m
+        labels: { severity: critical }
+        annotations: { summary: "Plus de 2 % d'erreurs 5xx" }
+
+      - alert: ApiSlow
+        expr: histogram_quantile(0.95, sum by (le) (rate(http_request_duration_seconds_bucket[5m]))) > 0.5
+        for: 10m
+        labels: { severity: warning }
+        annotations: { summary: "Latence p95 > 500 ms" }
+
+      - alert: DatabaseDown
+        expr: pg_up == 0
+        for: 1m
+        labels: { severity: critical }
+        annotations: { summary: "PostgreSQL injoignable" }
+
+      # Alerte métier : le plus important pour un service d'urgence
+      - alert: AmbulancesSilent
+        expr: ambulink_ambulances_silent > 10
+        for: 2m
+        labels: { severity: critical }
+        annotations: { summary: "Plus de 10 ambulances actives ne remontent plus de position" }

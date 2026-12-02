@@ -2,6 +2,7 @@
 #
 #   Démarrage minimal (dev) :  cp .env.example .env && docker compose up -d --build
 #   Avec sauvegardes :         docker compose --profile backup up -d
+#   Avec supervision :         docker compose --profile monitoring up -d
 #
 # Même fichier pour dev et staging ; seules les variables .env changent.
 # La production tourne sur un orchestrateur (voir docs/PLAN_DEPLOIEMENT.md) :
@@ -91,6 +92,32 @@ services:
     networks: [backend]
     logging: *default-logging
 
+  # ---------------------------------------------------------------- Supervision (profil "monitoring")
+  prometheus:
+    profiles: [monitoring]
+    image: prom/prometheus:v2.55.1
+    restart: unless-stopped
+    volumes:
+      - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./monitoring/alerts.yml:/etc/prometheus/alerts.yml:ro
+      - promdata:/prometheus
+    ports:
+      - "127.0.0.1:9090:9090"
+    networks: [backend]
+    logging: *default-logging
+
+  postgres-exporter:
+    profiles: [monitoring]
+    image: prometheuscommunity/postgres-exporter:v0.15.0
+    restart: unless-stopped
+    environment:
+      DATA_SOURCE_NAME: postgresql://${POSTGRES_USER:-ambulink}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-ambulink}?sslmode=disable
+    depends_on:
+      db:
+        condition: service_healthy
+    networks: [backend]
+    logging: *default-logging
+
 networks:
   frontend: {}
   backend:
@@ -99,3 +126,4 @@ networks:
 volumes:
   pgdata:
   backups:
+  promdata:
