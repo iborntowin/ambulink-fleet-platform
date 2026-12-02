@@ -1,16 +1,20 @@
 """AmbuLink - API de suivi de flotte (test PFE ING-06).
 
 API volontairement simple : stateless, config par variables d'environnement,
-sondes de santé. Toutes les données sont fictives.
+sondes de santé, métriques Prometheus. Toutes les données sont fictives.
 """
 import os
+import time
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request, Response
+from prometheus_client import (CONTENT_TYPE_LATEST, Counter, Gauge, Histogram,
+                               generate_latest)
 from psycopg_pool import ConnectionPool
 from pydantic import BaseModel, Field
 
 DATABASE_URL = os.environ["DATABASE_URL"]
+SILENT_AFTER_SECONDS = int(os.getenv("SILENT_AFTER_SECONDS", "60"))
 
 pool = ConnectionPool(
     DATABASE_URL,
@@ -18,6 +22,10 @@ pool = ConnectionPool(
     max_size=int(os.getenv("DB_POOL_MAX", "10")),
     open=False,
 )
+
+REQUESTS = Counter("http_requests_total", "Requêtes HTTP", ["method", "route", "status"])
+LATENCY = Histogram("http_request_duration_seconds", "Latence HTTP", ["route"])
+SILENT = Gauge("ambulink_ambulances_silent", "Ambulances actives sans position récente")
 
 
 @asynccontextmanager
@@ -28,6 +36,16 @@ async def lifespan(_: FastAPI):
 
 
 app = FastAPI(title="AmbuLink Fleet API", version="0.1.0", lifespan=lifespan)
+
+
+@app.middleware("http")
+async def metrics_middleware(request: Request, call_next):
+    start = time.perf_counter()
+    response = await call_next(request)
+    route = getattr(request.scope.get("route"), "path", "unmatched")  # évite l'explosion de cardinalité
+    LATENCY.labels(route).observe(time.perf_counter() - start)
+    REQUESTS.labels(request.method, route, response.status_code).inc()
+    return response
 
 
 class Position(BaseModel):
@@ -96,3 +114,18 @@ def latest_position(code: str):
     if row is None:
         raise HTTPException(status_code=404, detail="aucune position")
     return {"recorded_at": row[0], "lat": row[1], "lon": row[2], "speed_kmh": row[3]}
+
+
+@app.get("/metrics")
+def metrics():
+    try:  # métrique métier : ambulances actives qui ne remontent plus de position
+        with pool.connection(timeout=2) as conn:
+            n = conn.execute(
+                "SELECT count(*) FROM ambulances WHERE status <> 'offline' "
+                "AND last_seen < now() - make_interval(secs => %s)",
+                (SILENT_AFTER_SECONDS,),
+            ).fetchone()[0]
+        SILENT.set(n)
+    except Exception:
+        pass
+    return Response(generate_latest(), media_type=CONTENT_TYPE_LATEST)
