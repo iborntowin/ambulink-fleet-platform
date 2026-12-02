@@ -1,0 +1,77 @@
+# AmbuLink - ING-06 : API de suivi de flotte + PostgreSQL
+#
+#   Démarrage minimal (dev) :  cp .env.example .env && docker compose up -d --build
+#
+# Même fichier pour dev et staging ; seules les variables .env changent.
+# La production tourne sur un orchestrateur (voir docs/PLAN_DEPLOIEMENT.md) :
+# ce fichier décrit les mêmes services et sert de référence d'architecture.
+
+name: ambulink
+
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+services:
+  # ---------------------------------------------------------------- Base de données
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-ambulink}
+      POSTGRES_USER: ${POSTGRES_USER:-ambulink}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Définir POSTGRES_PASSWORD dans .env}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./db/init.sql:/docker-entrypoint-initdb.d/01-init.sql:ro
+    networks: [backend]            # jamais publiée sur l'hôte
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 10s
+    deploy:
+      resources:
+        limits: { cpus: "1.0", memory: 1g }
+    logging: *default-logging
+
+  # ---------------------------------------------------------------- API
+  api:
+    build: ./api
+    image: ambulink/api:${API_TAG:-dev}
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy   # l'API ne démarre qu'une fois la base prête
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:-ambulink}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-ambulink}
+      DB_POOL_MAX: ${DB_POOL_MAX:-10}
+    ports:
+      - "127.0.0.1:${API_PORT:-8000}:8000"   # local uniquement ; en prod, un reverse proxy/LB s'en charge
+    networks: [backend, frontend]
+    # Durcissement
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    deploy:
+      resources:
+        limits: { cpus: "0.5", memory: 256m }
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/ready', timeout=2)"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 10s
+    logging: *default-logging
+
+networks:
+  frontend: {}
+  backend:
+    internal: true                 # pas d'accès Internet depuis la base
+
+volumes:
+  pgdata:
